@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Drag 'n Drop — file dispatch</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{.BasePath}}/static/css/style.css">
+    <script>
+        // Same-origin assets and requests use the path prefix. Shareable
+        // "Copy link" URLs use the configured public domain so they resolve
+        // from other machines, not just the one running the browser.
+        window.basePath = "{{.BasePath}}";
+        window.publicDomain = "{{.PublicDomain}}";
+    </script>
+</head>
+<body>
+    <div class="grid-bg" aria-hidden="true"></div>
+
+    <div class="container">
+        <header class="masthead">
+            <span class="brand-mark">Drag&nbsp;’n&nbsp;<em>Drop</em></span>
+            <p class="tagline">Open dispatch · No login · Files in transit</p>
+        </header>
+
+        <main class="console">
+            <nav class="tabs" role="tablist" aria-label="Mode">
+                <button class="tab-btn active" data-tab="upload" role="tab">Drop&nbsp;off</button>
+                <button class="tab-btn" data-tab="download" role="tab">Pick&nbsp;up</button>
+            </nav>
+
+            <div class="tab-content">
+                <!-- Drop off -->
+                <div id="upload" class="tab-pane active" role="tabpanel">
+                    <div class="upload-container" id="drop-area">
+                        <div class="chute-lip" aria-hidden="true"></div>
+                        <div class="upload-instructions">
+                            <img src="{{.BasePath}}/static/img/upload-icon.svg" alt="" class="upload-icon">
+                            <p class="chute-stencil">Drop Zone</p>
+                            <p class="chute-sub">Drag files into the chute</p>
+                            <p class="note">Drag-and-drop handles loose files only. To send a whole folder with its structure, use Choose folder.</p>
+                            <div class="button-group">
+                                <label for="fileInput" class="file-input-label primary">Choose files</label>
+                                <input type="file" id="fileInput" class="visually-hidden" multiple>
+
+                                <label for="folderInput" class="file-input-label ghost">Choose folder</label>
+                                <input type="file" id="folderInput" class="visually-hidden" webkitdirectory directory multiple>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="upload-progress" id="uploadProgress" style="display:none;">
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="progressFill"></div>
+                        </div>
+                        <p id="progressText">Uploading…</p>
+
+                        <div class="upload-stats">
+                            <div class="stat-item">
+                                <span class="stat-label">Queued</span>
+                                <span id="pendingCount" class="stat-value">0</span>
+                            </div>
+                            <div class="stat-item">
+                                <span class="stat-label">Sent</span>
+                                <span id="successCount" class="stat-value">0</span>
+                            </div>
+                            <div class="stat-item">
+                                <span class="stat-label">Failed</span>
+                                <span id="failedCount" class="stat-value">0</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="upload-list">
+                        <div class="upload-list-header">
+                            <span class="section-label">Transit log</span>
+                            <button id="toggleUploadList" class="toggle-btn" aria-label="Toggle transit log">▼</button>
+                        </div>
+                        <ul id="uploadList"></ul>
+                    </div>
+                </div>
+
+                <!-- Pick up -->
+                <div id="download" class="tab-pane" role="tabpanel">
+                    <div class="file-list-container">
+                        <div class="manifest-head">
+                            <span class="section-label">Manifest</span>
+                        </div>
+                        <div class="file-list" id="fileList">
+                            <p class="loading-text">Reading manifest…</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <footer class="colophon">Ephemeral file dispatch · self-hosted</footer>
+    </div>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast"></div>
+
+    <script src="{{.BasePath}}/static/js/app.js"></script>
+</body>
+</html>

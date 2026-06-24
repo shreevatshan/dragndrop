@@ -1,0 +1,23 @@
+services:
+  dragndrop:
+    image: shreevatshan/dragndrop:latest
+    # To build locally instead of pulling, comment out `image` above and
+    # uncomment the next line:
+    # build: .
+    container_name: dragndrop
+    restart: unless-stopped
+    environment:
+      # REQUIRED — host that shareable "Copy link" URLs point at, so they
+      # resolve from other machines. Use your host's LAN IP / hostname / domain
+      # (e.g. 192.168.1.50 or https://files.example.com). The container refuses
+      # to start if this is unset.
+      - PUBLIC_DOMAIN=${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN to your host's address}
+    ports:
+      # host:container — change HOST_PORT to publish on a different host port.
+      - "${HOST_PORT:-8080}:8080"
+    volumes:
+      # Persist uploaded files across container recreation.
+      - uploads:/app/static/uploads
+
+volumes:
+  uploads:
