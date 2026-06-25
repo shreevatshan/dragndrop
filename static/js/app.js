@@ -108,6 +108,15 @@ document.addEventListener('DOMContentLoaded', function() {
     folderInput.addEventListener('change', function() {
         handleFiles(this.files, true);
     });
+
+    // Grey out the duration field when auto-delete is turned off.
+    const autoDeleteToggle = document.getElementById('autoDelete');
+    const ttlInputField = document.getElementById('ttlInput');
+    if (autoDeleteToggle && ttlInputField) {
+        const syncTtlField = () => { ttlInputField.disabled = !autoDeleteToggle.checked; };
+        autoDeleteToggle.addEventListener('change', syncTtlField);
+        syncTtlField();
+    }
     
     // Initialize toggle button for upload list
     const toggleUploadListBtn = document.getElementById('toggleUploadList');
@@ -368,6 +377,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 }, 5000);
             });
             
+            // Attach the chosen time-to-live. Auto-delete off sends the literal
+            // "never"; otherwise the duration text (falling back to 30d if blank).
+            const autoDelete = document.getElementById('autoDelete');
+            const ttlInput = document.getElementById('ttlInput');
+            const ttl = (autoDelete && !autoDelete.checked)
+                ? 'never'
+                : ((ttlInput && ttlInput.value.trim()) || '30d');
+            formData.append('ttl', ttl);
+
             // Same-origin request — use the path prefix only
             const basePath = window.basePath || '';
             xhr.open('POST', basePath + '/upload');
@@ -534,7 +552,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     
                     const fileMeta = document.createElement('div');
                     fileMeta.className = 'file-meta';
-                    fileMeta.textContent = `${formatFileSize(file.size)} • ${formatDate(file.uploadedAt)}`;
+                    const expiryText = file.expiresAt
+                        ? `Expires ${formatDate(file.expiresAt)}`
+                        : 'Expires: never';
+                    fileMeta.textContent = `${formatFileSize(file.size)} • ${formatDate(file.uploadedAt)} • ${expiryText}`;
                     
                     fileInfo.appendChild(fileName);
                     fileInfo.appendChild(fileMeta);

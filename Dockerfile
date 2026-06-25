@@ -48,11 +48,16 @@ USER app
 # The server binds to PORT inside the container (default 8080). PUBLIC_DOMAIN
 # is REQUIRED — it is the host shareable "Copy link" URLs point at, so they
 # resolve from other machines (e.g. 192.168.1.50 or https://files.example.com).
-# The container will refuse to start until it is set. All settings also accept
-# a CLI flag (-port, -basepath, -public-domain).
+# The container will refuse to start until it is set. DEFAULT_TTL sets the
+# auto-delete duration applied when an upload omits one (e.g. 30d, 12h, never),
+# and CLEANUP_INTERVAL controls how often the sweeper purges expired files. All
+# settings also accept a CLI flag (-port, -basepath, -public-domain,
+# -default-ttl, -cleanup-interval).
 ENV PORT=8080 \
     BASE_PATH="" \
-    PUBLIC_DOMAIN=""
+    PUBLIC_DOMAIN="" \
+    DEFAULT_TTL="30d" \
+    CLEANUP_INTERVAL="1m"
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

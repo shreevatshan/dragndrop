@@ -36,11 +36,16 @@
                 <div id="upload" class="tab-pane active" role="tabpanel">
                     <div class="upload-container" id="drop-area">
                         <div class="chute-lip" aria-hidden="true"></div>
-                        <div class="upload-instructions">
+
+                        <div class="chute-message">
                             <img src="{{.BasePath}}/static/img/upload-icon.svg" alt="" class="upload-icon">
                             <p class="chute-stencil">Drop Zone</p>
                             <p class="chute-sub">Drag files into the chute</p>
-                            <p class="note">Drag-and-drop handles loose files only. To send a whole folder with its structure, use Choose folder.</p>
+                        </div>
+
+                        <div class="chute-divider" aria-hidden="true"></div>
+
+                        <div class="chute-actions">
                             <div class="button-group">
                                 <label for="fileInput" class="file-input-label primary">Choose files</label>
                                 <input type="file" id="fileInput" class="visually-hidden" multiple>
@@ -48,6 +53,31 @@
                                 <label for="folderInput" class="file-input-label ghost">Choose folder</label>
                                 <input type="file" id="folderInput" class="visually-hidden" webkitdirectory directory multiple>
                             </div>
+                            <p class="note">Drag-and-drop handles loose files only. To send a whole folder with its structure, use <strong>Choose folder</strong>.</p>
+                        </div>
+                    </div>
+
+                    <!-- Dispatch settings: pulled out of the chute so the drop target stays clean -->
+                    <div class="settings-bar">
+                        <label class="toggle" for="autoDelete">
+                            <input type="checkbox" id="autoDelete" class="toggle-input" checked>
+                            <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+                            <span class="toggle-label">Auto-delete</span>
+                        </label>
+
+                        <span class="info" tabindex="0" role="note" aria-label="How auto-delete works">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="9"></circle>
+                                <line x1="12" y1="11" x2="12" y2="16"></line>
+                                <circle cx="12" cy="8" r="0.6" fill="currentColor" stroke="none"></circle>
+                            </svg>
+                            <span class="info-pop" role="tooltip">Files self-destruct once this duration passes. Format: days / hours / minutes — e.g. <code>30d</code>, <code>12h</code>, <code>1h30m</code>. Turn off to keep the file until it's deleted by hand.</span>
+                        </span>
+
+                        <div class="ttl-row">
+                            <input type="text" id="ttlInput" value="30d" placeholder="e.g. 30d, 1h30m"
+                                   autocomplete="off" spellcheck="false" aria-label="Auto-delete after">
                         </div>
                     </div>
 
@@ -96,7 +126,10 @@
             </div>
         </main>
 
-        <footer class="colophon">Ephemeral file dispatch · self-hosted</footer>
+        <footer class="colophon">
+            <span class="colophon-rule" aria-hidden="true"></span>
+            <span>Ephemeral file dispatch · self-hosted</span>
+        </footer>
     </div>
 
     <!-- Toast notification -->

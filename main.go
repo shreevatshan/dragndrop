@@ -13,9 +13,27 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// uploadsDir is the root directory uploaded files are stored under.
+const uploadsDir = "static/uploads"
+
+// metadataFile holds per-file expiry timestamps. It lives inside uploadsDir
+// (the only persisted Docker volume) and is a dotfile so it is hidden from the
+// manifest and rejected by the download/delete handlers.
+const metadataFile = uploadsDir + "/.metadata.json"
+
+// metadataMu guards reads and writes of metadataFile.
+var metadataMu sync.Mutex
+
+// defaultTTL is the server-side fallback applied when an upload omits a TTL.
+// Overridden by the -default-ttl flag / DEFAULT_TTL env var.
+var defaultTTL = "30d"
 
 // Config holds the application configuration
 type Config struct {
@@ -25,11 +43,12 @@ type Config struct {
 
 // FileInfo represents information about an uploaded file
 type FileInfo struct {
-	Name       string    `json:"name"`
-	Size       int64     `json:"size"`
-	URL        string    `json:"url"`
-	Path       string    `json:"path,omitempty"` // Path within folder structure
-	UploadedAt time.Time `json:"uploadedAt"`
+	Name       string     `json:"name"`
+	Size       int64      `json:"size"`
+	URL        string     `json:"url"`
+	Path       string     `json:"path,omitempty"`      // Path within folder structure
+	UploadedAt time.Time  `json:"uploadedAt"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"` // nil means the file never expires
 }
 
 func main() {
@@ -45,10 +64,24 @@ func main() {
 	port := flag.String("port", envOr("PORT", "8080"), "Port the server binds to")
 	basePath := flag.String("basepath", envOr("BASE_PATH", ""), "Path prefix the app is served under, e.g. /fileshare")
 	publicDomain := flag.String("public-domain", envOr("PUBLIC_DOMAIN", ""), "Required. Host or full origin used to build shareable Copy link URLs, e.g. 192.168.1.50 or https://files.example.com")
+	cleanupInterval := flag.String("cleanup-interval", envOr("CLEANUP_INTERVAL", "1m"), "How often the background sweeper deletes expired files, e.g. 1h, 30m")
+	defTTL := flag.String("default-ttl", envOr("DEFAULT_TTL", "30d"), "Default time-to-live applied when an upload omits one, e.g. 30d, 12h, or 'never'")
 	flag.Parse()
 
 	if strings.TrimSpace(*publicDomain) == "" {
 		log.Fatal("public domain is required: set -public-domain or the PUBLIC_DOMAIN environment variable (e.g. 192.168.1.50 or https://files.example.com)")
+	}
+
+	// Validate the default TTL up front so a typo fails fast at startup.
+	if _, _, err := parseTTL(*defTTL); err != nil {
+		log.Fatalf("invalid -default-ttl %q: %v", *defTTL, err)
+	}
+	defaultTTL = strings.TrimSpace(*defTTL)
+
+	// Parse the sweeper interval (standard durations only — days not needed here).
+	interval, err := time.ParseDuration(strings.TrimSpace(*cleanupInterval))
+	if err != nil || interval <= 0 {
+		log.Fatalf("invalid -cleanup-interval %q: must be a positive duration like 1h or 30m", *cleanupInterval)
 	}
 
 	// Normalise the base path: ensure a leading slash and no trailing slash.
@@ -60,7 +93,10 @@ func main() {
 	config := Config{BasePath: bp, PublicDomain: strings.TrimSpace(*publicDomain)}
 
 	// Create uploads directory if it doesn't exist
-	os.MkdirAll("./static/uploads", os.ModePerm)
+	os.MkdirAll(uploadsDir, os.ModePerm)
+
+	// Start the background sweeper that deletes expired files.
+	go startSweeper(interval)
 
 	// Create a new ServeMux for our routes
 	mux := http.NewServeMux()
@@ -114,6 +150,168 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// dayRe matches a leading "<number>d" segment in a TTL string, e.g. "30d" in
+// "30d", or "1d" in "1d12h".
+var dayRe = regexp.MustCompile(`^(\d+)d`)
+
+// parseTTL parses a time-to-live string. In addition to the units understood by
+// time.ParseDuration (h, m, s, …) it accepts a leading "<n>d" days segment, so
+// "30d" and "1d12h" are valid. An empty string or "never" (case-insensitive)
+// reports never=true, meaning the file should not expire. Zero or negative
+// durations are rejected.
+func parseTTL(s string) (d time.Duration, never bool, err error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" || s == "never" {
+		return 0, true, nil
+	}
+
+	// Convert a leading days segment to hours and append the remainder.
+	if m := dayRe.FindStringSubmatch(s); m != nil {
+		days, convErr := strconv.Atoi(m[1])
+		if convErr != nil {
+			return 0, false, fmt.Errorf("invalid days value %q", m[1])
+		}
+		rest := s[len(m[0]):]
+		s = fmt.Sprintf("%dh%s", days*24, rest)
+	}
+
+	d, err = time.ParseDuration(s)
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid duration: %v", err)
+	}
+	if d <= 0 {
+		return 0, false, fmt.Errorf("duration must be positive")
+	}
+	return d, false, nil
+}
+
+// loadMetadata reads the expiry index, mapping each file's relative path to its
+// RFC3339 expiry timestamp. A missing file yields an empty map. Callers must
+// hold metadataMu.
+func loadMetadata() (map[string]string, error) {
+	data, err := os.ReadFile(metadataFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]string{}, nil
+		}
+		return nil, err
+	}
+	m := map[string]string{}
+	if len(data) == 0 {
+		return m, nil
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// saveMetadata writes the expiry index atomically (temp file + rename).
+// Callers must hold metadataMu.
+func saveMetadata(m map[string]string) error {
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := metadataFile + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, metadataFile)
+}
+
+// setExpiry records that the file at relPath should expire at expiresAt.
+func setExpiry(relPath string, expiresAt time.Time) error {
+	metadataMu.Lock()
+	defer metadataMu.Unlock()
+
+	m, err := loadMetadata()
+	if err != nil {
+		return err
+	}
+	m[relPath] = expiresAt.Format(time.RFC3339)
+	return saveMetadata(m)
+}
+
+// deleteExpiry removes any expiry entry for relPath (used for "never expire"
+// uploads, which clear a stale entry from a prior upload of the same name).
+func deleteExpiry(relPath string) error {
+	metadataMu.Lock()
+	defer metadataMu.Unlock()
+
+	m, err := loadMetadata()
+	if err != nil {
+		return err
+	}
+	if _, ok := m[relPath]; !ok {
+		return nil
+	}
+	delete(m, relPath)
+	return saveMetadata(m)
+}
+
+// startSweeper runs sweepExpired on a ticker until the process exits.
+func startSweeper(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	// Run once at startup so files that expired while the server was down are
+	// cleaned up promptly rather than waiting a full interval.
+	sweepExpired()
+	for range ticker.C {
+		sweepExpired()
+	}
+}
+
+// sweepExpired deletes files whose expiry has passed and prunes metadata
+// entries whose underlying file no longer exists.
+func sweepExpired() {
+	metadataMu.Lock()
+	defer metadataMu.Unlock()
+
+	m, err := loadMetadata()
+	if err != nil {
+		log.Printf("sweeper: failed to load metadata: %v", err)
+		return
+	}
+
+	now := time.Now()
+	changed := false
+	for relPath, ts := range m {
+		fullPath := filepath.Join(uploadsDir, relPath)
+
+		// Prune entries whose file is already gone.
+		if _, statErr := os.Stat(fullPath); os.IsNotExist(statErr) {
+			delete(m, relPath)
+			changed = true
+			continue
+		}
+
+		expiresAt, parseErr := time.Parse(time.RFC3339, ts)
+		if parseErr != nil {
+			log.Printf("sweeper: invalid timestamp %q for %s, dropping entry", ts, relPath)
+			delete(m, relPath)
+			changed = true
+			continue
+		}
+
+		if !now.Before(expiresAt) {
+			if rmErr := os.Remove(fullPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				log.Printf("sweeper: failed to delete expired file %s: %v", fullPath, rmErr)
+				continue
+			}
+			log.Printf("sweeper: deleted expired file %s (expired %s)", relPath, expiresAt.Format(time.RFC3339))
+			delete(m, relPath)
+			changed = true
+		}
+	}
+
+	if changed {
+		if err := saveMetadata(m); err != nil {
+			log.Printf("sweeper: failed to save metadata: %v", err)
+		}
+	}
 }
 
 func homeHandler(w http.ResponseWriter, r *http.Request, config Config) {
@@ -253,6 +451,35 @@ func uploadHandler(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Successfully uploaded file: %s, size: %d bytes", filePath, bytesWritten)
 
+	// Record the expiry. The TTL is supplied by the uploader; an empty value
+	// falls back to the server default.
+	ttl := r.FormValue("ttl")
+	if strings.TrimSpace(ttl) == "" {
+		ttl = defaultTTL
+	}
+	d, never, ttlErr := parseTTL(ttl)
+	if ttlErr != nil {
+		sendErrorResponse(w, "Invalid TTL: "+ttlErr.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// The metadata key is the file's path relative to the uploads directory —
+	// the same form listFilesHandler and the sweeper use.
+	relPath := filepath.Base(filePath)
+	if path != "" {
+		relPath = path
+	}
+	if never {
+		// Clear any stale entry from a prior upload of the same name.
+		if err := deleteExpiry(relPath); err != nil {
+			log.Printf("Failed to clear expiry for %s: %v", relPath, err)
+		}
+	} else {
+		if err := setExpiry(relPath, time.Now().Add(d)); err != nil {
+			log.Printf("Failed to record expiry for %s: %v", relPath, err)
+		}
+	}
+
 	// Return success response
 	w.Header().Set("Content-Type", "application/json")
 
@@ -275,21 +502,35 @@ func listFilesHandler(w http.ResponseWriter, r *http.Request) {
 	var fileInfos []FileInfo
 
 	// Check if uploads directory exists
-	if _, err := os.Stat("static/uploads"); os.IsNotExist(err) {
+	if _, err := os.Stat(uploadsDir); os.IsNotExist(err) {
 		// If directory doesn't exist, return empty list
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(fileInfos)
 		return
 	}
 
+	// Load expiry metadata once so each file can report when it expires.
+	metadataMu.Lock()
+	meta, metaErr := loadMetadata()
+	metadataMu.Unlock()
+	if metaErr != nil {
+		log.Printf("listFiles: failed to load metadata: %v", metaErr)
+		meta = map[string]string{}
+	}
+
 	// Walk through the uploads directory recursively
-	err := filepath.WalkDir("static/uploads", func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(uploadsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
 		// Skip directories
 		if d.IsDir() {
+			return nil
+		}
+
+		// Skip dotfiles (e.g. the .metadata.json expiry index).
+		if strings.HasPrefix(d.Name(), ".") {
 			return nil
 		}
 
@@ -300,18 +541,24 @@ func listFilesHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Get relative path from uploads directory
-		relPath, err := filepath.Rel("static/uploads", path)
+		relPath, err := filepath.Rel(uploadsDir, path)
 		if err != nil {
 			return nil
 		}
 
-		fileInfos = append(fileInfos, FileInfo{
+		info := FileInfo{
 			Name:       d.Name(),
 			Size:       fileInfo.Size(),
 			URL:        "/download/" + relPath,
 			Path:       relPath,
 			UploadedAt: fileInfo.ModTime(),
-		})
+		}
+		if ts, ok := meta[relPath]; ok {
+			if expiresAt, perr := time.Parse(time.RFC3339, ts); perr == nil {
+				info.ExpiresAt = &expiresAt
+			}
+		}
+		fileInfos = append(fileInfos, info)
 
 		return nil
 	})
@@ -431,6 +678,10 @@ func deleteHandler(w http.ResponseWriter, r *http.Request) {
 		sendErrorResponse(w, "File not specified", http.StatusBadRequest)
 		return
 	}
+	if strings.HasPrefix(filepath.Base(filePath), ".") {
+		sendErrorResponse(w, "File not found", http.StatusNotFound)
+		return
+	}
 
 	// Construct the full path to the file
 	fullPath := filepath.Join("static/uploads", filePath)
@@ -483,6 +734,10 @@ func downloadHandler(w http.ResponseWriter, r *http.Request) {
 	filePath := parts[1]
 	if filePath == "" {
 		sendErrorResponse(w, "File not specified", http.StatusBadRequest)
+		return
+	}
+	if strings.HasPrefix(filepath.Base(filePath), ".") {
+		sendErrorResponse(w, "File not found", http.StatusNotFound)
 		return
 	}
 

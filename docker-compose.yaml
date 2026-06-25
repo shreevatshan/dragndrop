@@ -12,6 +12,11 @@ services:
       # (e.g. 192.168.1.50 or https://files.example.com). The container refuses
       # to start if this is unset.
       - PUBLIC_DOMAIN=${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN to your host's address}
+      # Optional — auto-delete behaviour. DEFAULT_TTL is the time-to-live applied
+      # when an upload omits one (e.g. 30d, 12h, never); CLEANUP_INTERVAL is how
+      # often expired files are swept (e.g. 1h, 30m).
+      - DEFAULT_TTL=${DEFAULT_TTL:-30d}
+      - CLEANUP_INTERVAL=${CLEANUP_INTERVAL:-1m}
     ports:
       # host:container — change HOST_PORT to publish on a different host port.
       - "${HOST_PORT:-8080}:8080"

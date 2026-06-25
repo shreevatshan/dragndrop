@@ -14,6 +14,7 @@ A lightweight file sharing web application built with Go that allows users to up
 - List of all uploaded files with download links
 - Copy download URL to clipboard
 - Download folders as ZIP files
+- Per-file auto-delete (TTL): the uploader chooses how long a file lives (default 30 days), or "Never"; a background sweeper removes expired files
 - Responsive design that works on mobile and desktop
 
 ## Quick Start with Docker
@@ -74,9 +75,23 @@ Each setting is read from a **command-line flag** if present, otherwise an **env
 | `-public-domain` | `PUBLIC_DOMAIN` | **required** | Host (or full origin) that shareable **Copy link** URLs point at |
 | `-port` | `PORT` | `8080` | Port the server binds to |
 | `-basepath` | `BASE_PATH` | _(none)_ | Path prefix the app is served under, e.g. `/fileshare` |
+| `-default-ttl` | `DEFAULT_TTL` | `30d` | Time-to-live applied when an upload omits one (e.g. `30d`, `12h`, or `never`) |
+| `-cleanup-interval` | `CLEANUP_INTERVAL` | `1m` | How often the background sweeper deletes expired files (e.g. `1h`, `30m`) |
 
 
 Only the **Copy link** action uses the public domain; assets, uploads and downloads are loaded relative to the page, so the app itself still works fine when you browse it via `localhost`.
+
+### Auto-delete (TTL)
+
+When uploading, the **Auto-delete after** field sets how long the file is kept before it is
+automatically removed. It accepts a duration using days, hours, minutes and seconds — for
+example `30d`, `12h`, `1h30m`, or `90s`. Tick **Never expire** to keep the file indefinitely.
+If the field is left blank the server falls back to `DEFAULT_TTL` (30 days by default).
+
+Expiry timestamps are persisted in a hidden `.metadata.json` file inside the uploads
+directory, so they survive restarts and ride along with the uploads volume. A background
+sweeper (see `CLEANUP_INTERVAL`) deletes expired files; a file may remain downloadable for up
+to one sweep interval after its expiry.
 
 Examples:
 
@@ -111,10 +126,10 @@ The server will start at http://localhost:8080
 
 ```bash
 # Required public domain, plus a custom port and path prefix
-go run main.go -public-domain 192.168.1.50 -port 9000 -basepath /fileshare
+go run main.go -public-domain files.example.com -port 9000 -basepath /fileshare
 
 # Equivalent via environment variables
-PUBLIC_DOMAIN=192.168.1.50 PORT=9000 BASE_PATH=/fileshare go run main.go
+PUBLIC_DOMAIN=files.example.com PORT=9000 BASE_PATH=/fileshare go run main.go
 ```
 
 ### Building the Docker image yourself
